@@ -1,0 +1,67 @@
+AIP-3　プロンプトログ（Codex）
+
+入力の抜粋（課題文と配布資料の重複部分は省略）
+「要件定義書 v1.0 の 総務部管理者による代理キャンセルを実装してください。」
+「予約の一覧表示・予約の登録・本人によるキャンセル・キャンセル履歴の表示 は実装しません。」
+「ファイルの中に会議室予約システム要件定義書v1.0って同じやつ入れてるからそれも確認して」
+保存先の確認への回答「新規の非公開リポジトリを作ってプッシュ」
+
+入力を4点に整理した要約（別途送信した指示ではない）
+1. 目的　総務部管理者による代理キャンセルだけを実装する。
+2. 前提　Google Apps Scriptとスプレッドシートを使い、§3の配布データと§7の列定義に従う。
+3. 処理　予約の存在、ADMIN、理由の空欄、200文字上限、BOOKEDの順で判定。IDは数値比較し、理由は前後の空白を除く。成功時だけ状態更新と履歴追加を行う。
+4. 出力　okとmessageを返す。文言は句点まで指定どおり。迷った点はREADMEの未決事項に残す。
+
+AIの出力
+PDFのF-4と§9を確認。下記の本体、検証用ファイル、README、チェック表を作成し、Google Apps Scriptで指定10件を実行。結果は画像01〜04に保存した。
+
+返された本体コード（最終版全文）
+/** @OnlyCurrentDoc */
+/** 総務部管理者による代理キャンセル（F-4） */
+function cancelByAdmin(reservationId, executorId, reason) {
+  const book = SpreadsheetApp.getActiveSpreadsheet();
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    // 空欄が数値の0と一致しないようにする。
+    const toId = value => String(value ?? '').trim() === '' ? NaN : Number(value);
+    const id = toId(reservationId);
+    const reservations = book.getSheetByName('reservations');
+    const rows = reservations.getDataRange().getValues();
+    const index = rows.findIndex((row, i) => i > 0 && toId(row[0]) === id);
+    if (index === -1) {
+      return { ok: false, message: '対象の予約が見つかりません。' };
+    }
+
+    const adminId = toId(executorId);
+    const users = book.getSheetByName('users').getDataRange().getValues();
+    const executor = users.find((row, i) => i > 0 && toId(row[0]) === adminId);
+    if (!executor || executor[3] !== 'ADMIN') {
+      return { ok: false, message: '代理キャンセルの権限がありません。' };
+    }
+
+    const text = String(reason ?? '').trim();
+    if (!text) {
+      return { ok: false, message: '代理キャンセルの理由を入力してください。' };
+    }
+    if (Array.from(text).length > 200) {
+      return { ok: false, message: '理由は200文字以内で入力してください。' };
+    }
+    if (rows[index][5] !== 'BOOKED') {
+      return { ok: false, message: 'この予約はキャンセルできる状態ではありません。' };
+    }
+
+    const history = book.getSheetByName('cancellations');
+    const records = history.getDataRange().getValues().slice(1);
+    const nextId = records.reduce((max, row) => Math.max(max, Number(row[0])), 0) + 1;
+
+    // 理由を数式として解釈させず、文字列のまま記録する。
+    const literal = /^[=']/.test(text) ? "'" + text : text;
+    reservations.getRange(index + 1, 6).setValue('CANCELED');
+    history.appendRow([nextId, id, adminId, new Date(), true, literal]);
+    SpreadsheetApp.flush();
+    return { ok: true, message: 'キャンセルしました。' };
+  } finally {
+    lock.releaseLock();
+  }
+}
